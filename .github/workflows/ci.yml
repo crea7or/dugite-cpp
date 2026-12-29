@@ -1,0 +1,137 @@
+name: Native library
+on:
+  push:
+    branches: ['**']
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(vars.ENABLE_MACOS_ARM64 == 'true' && '["windows-latest","ubuntu-latest","macos-latest"]' || '["windows-latest","ubuntu-latest"]') }}
+        preset: [debug, release]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Select external Git
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            echo "DUGITE_TEST_EXTERNAL_ROOT=C:/Program Files/Git" >> "$GITHUB_ENV"
+          elif [[ "$RUNNER_OS" == "macOS" ]]; then
+            echo "DUGITE_TEST_EXTERNAL_ROOT=$(xcode-select -p)/usr" >> "$GITHUB_ENV"
+          else
+            echo "DUGITE_TEST_EXTERNAL_ROOT=/usr" >> "$GITHUB_ENV"
+          fi
+      - run: cmake --preset ${{ matrix.preset }}
+      - run: cmake --build --preset ${{ matrix.preset }} --parallel 3
+      - run: ctest --preset ${{ matrix.preset }} -j 4
+      - name: Stage package
+        if: matrix.preset == 'release'
+        shell: bash
+        run: |
+          bash .github/package.sh
+      - uses: actions/upload-artifact@v6
+        if: matrix.preset == 'release'
+        with:
+          name: dugite-${{ matrix.os }}
+          path: dist/dugite-*
+          if-no-files-found: error
+  coverage:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Select Visual Studio LLVM tools
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $cov = & $vswhere -latest -products * -find 'VC\Tools\Llvm\x64\bin\llvm-cov.exe'
+          if (!$cov) { throw 'Visual Studio LLVM coverage tools are missing' }
+          Split-Path -Parent $cov | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Select Ubuntu LLVM tools
+        if: runner.os == 'Linux'
+        run: |
+          echo "$(dirname "$(readlink -f "$(command -v clang++)")")" >> "$GITHUB_PATH"
+      - name: Measure library coverage
+        env:
+          DUGITE_TEST_EXTERNAL_ROOT: ${{ runner.os == 'Windows' && 'C:/Program Files/Git' || '/usr' }}
+        run: cmake -P cmake/coverage.cmake
+      - uses: actions/upload-artifact@v6
+        with:
+          name: coverage-${{ matrix.os }}
+          path: |
+            build/coverage/coverage.txt
+            build/coverage/html/
+          if-no-files-found: error
+  diagnostics:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@v6
+      - name: Use clang-tidy matched to the Visual Studio headers
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $tidy = & $vswhere -latest -products * -find 'VC\Tools\Llvm\x64\bin\clang-tidy.exe'
+          if (!$tidy) { throw 'Visual Studio clang-tidy is missing' }
+          Split-Path -Parent $tidy | Out-File -FilePath $env:GITHUB_PATH -Append
+      - name: Check library, headers and example
+        run: cmake -P cmake/analyze.cmake
+      - name: Check individual test files
+        run: cmake -DTESTS_ONLY=ON -P cmake/analyze.cmake
+
+  instrumentation:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [address-undefined, thread, clang-fork]
+    env:
+      DUGITE_TEST_EXTERNAL_ROOT: /usr
+      UBSAN_OPTIONS: halt_on_error=1
+      TSAN_OPTIONS: halt_on_error=1
+    steps:
+      - uses: actions/checkout@v6
+      - name: Instrument GCC exception lifetime operations
+        if: matrix.mode == 'thread'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "gcc-$(g++ -dumpversion)-source" systemtap-sdt-dev
+          bash tests/tsan-runtime.sh build/runtime
+      - name: Configure, build and test
+        shell: bash
+        run: |
+          mode="${{ matrix.mode }}"
+          args=()
+          if [[ "$mode" == clang-fork ]]; then
+            export CXX=clang++
+            args+=(-DDUGITE_SPAWN_CHDIR=OFF -DDUGITE_TEST_UNITY=OFF)
+          else
+            export CXXFLAGS="-fsanitize=${mode/-/,} -fno-omit-frame-pointer -fno-pie"
+            export LDFLAGS="-fsanitize=${mode/-/,} -no-pie"
+            if [[ "$mode" == thread ]]; then
+              export LDFLAGS="$LDFLAGS -static-libstdc++ $PWD/build/runtime/tsan-runtime.o"
+            fi
+          fi
+          cmake -S . -B build/check -DCMAKE_BUILD_TYPE=Debug "${args[@]}"
+          cmake --build build/check --parallel 2
+          ctest --test-dir build/check --no-tests=error --output-on-failure -j 2
+          if [[ "$mode" == thread ]]; then
+            ctest --test-dir build/check --no-tests=error --output-on-failure -j 2 \
+              --repeat until-fail:10 -R '^(fast\.(output_range|missing_directory)|native\.(multibyte_limits|callback_failure|stderr_limit|context_exceptions|posix_launch_errors))$'
+          fi
+          ctest --test-dir build/check --no-tests=error --output-on-failure -j 2 \
+            --repeat until-fail:5 -R '^native\.(context_.*|input_.*|process_.*|spawn_duplex|posix_.*|nonblocking_future|cancel_race|callback_failure|delayed_cancel|progress_and_result)$'

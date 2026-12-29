@@ -1,0 +1,4 @@
+Checks: '-*,cppcoreguidelines-*'
+HeaderFilterRegex: '(^|.*[/\\])(src|include[/\\]dugite|tests)[/\\].*'
+SystemHeaders: false
+FormatStyle: none

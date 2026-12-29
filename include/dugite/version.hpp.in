@@ -1,0 +1,13 @@
+#ifndef DUGITE_VERSION_HPP
+#define DUGITE_VERSION_HPP
+
+#include <string_view>
+
+namespace dugite {
+inline constexpr std::string_view version = "@dugite_version@";
+inline constexpr int version_major = @PROJECT_VERSION_MAJOR@;
+inline constexpr int version_minor = @PROJECT_VERSION_MINOR@;
+inline constexpr int version_patch = @PROJECT_VERSION_PATCH@;
+}  // namespace dugite
+
+#endif

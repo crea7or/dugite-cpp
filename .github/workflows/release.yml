@@ -1,0 +1,68 @@
+name: Publish release
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    # Moving an existing tag must not try to create a second release.
+    if: github.event.created
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check tag and changelog against CMake
+        run: |
+          cmake -S . -B build/version -DBUILD_TESTING=OFF -DDUGITE_BUNDLE=OFF
+          version=$(cat build/version/dugite-version.txt)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version"
+            exit 1
+          fi
+          grep -F "## [$version] - " CHANGELOG.md
+
+  checks:
+    needs: validate
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: checks
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: dugite-*
+          merge-multiple: true
+          path: dist
+      - name: Verify packages and prepare release notes
+        env:
+          INCLUDE_MACOS: ${{ vars.ENABLE_MACOS_ARM64 == 'true' }}
+        run: |
+          version=${GITHUB_REF_NAME#v}
+          awk -v section="[$version]" '/^## / { show = ($2 == section); next } show' CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md
+          cd dist
+          files=("dugite-$version-windows-x64.zip" "dugite-$version-linux-x64.tar.gz")
+          if [[ "$INCLUDE_MACOS" == true ]]; then
+            files+=("dugite-$version-macos-arm64.tar.gz")
+          fi
+          unzip -tq "${files[0]}"
+          for archive in "${files[@]:1}"; do tar -tzf "$archive" > /dev/null; done
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum --check SHA256SUMS
+      - name: Publish binaries and checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ "$GITHUB_REF_NAME" == *-rc.* ]]; then flags+=(--prerelease); fi
+          gh release create "$GITHUB_REF_NAME" --verify-tag "${flags[@]}" \
+            --title "Dugite C++ ${GITHUB_REF_NAME#v}" --notes-file notes.md \
+            dist/*.zip dist/*.tar.gz dist/SHA256SUMS

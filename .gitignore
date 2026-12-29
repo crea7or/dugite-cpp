@@ -1,0 +1,28 @@
+# CMake builds and release staging
+/build/
+/out/
+/cmake-build-*/
+/dist/
+/dugite.tar.gz
+
+# Local CMake settings and generated files
+/CMakeUserPresets.json
+/CMakeCache.txt
+/CMakeFiles/
+/cmake_install.cmake
+/install_manifest.txt
+/CTestTestfile.cmake
+/Testing/
+/compile_commands.json
+
+# IDE and compiler caches
+/.vs/
+/.idea/
+/.cache/clangd/
+*.vcxproj.user
+*.suo
+
+# OS metadata
+.DS_Store
+Thumbs.db
+Desktop.ini
